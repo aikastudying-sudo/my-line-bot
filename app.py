@@ -170,17 +170,24 @@ def send_mode_select(reply_token: str, api: MessagingApi):
             ],
         },
     }
-    api.reply_message(
-        ReplyMessageRequest(
-            reply_token=reply_token,
-            messages=[
-                FlexMessage(
-                    alt_text="モード選択",
-                    contents=FlexContainer.from_dict(flex),
-                )
-            ],
-        )
-    )
+     # 不要な FlexMessage などを消して、これだけにします
+     line_bot_api.reply_message(
+         ReplyMessageRequest(
+             reply_token=event.reply_token,
+             messages=[TextMessage(text=ai_response)]
+         )
+     ])
+api.reply_message(
+     ReplyMessageRequest(
+         reply_token=reply_token,
+         messages=[
+             FlexMessage(
+                 alt_text="モード選択",
+                 contents=FlexContainer.from_dict(flex),
+             )
+         ],
+     )
+)
 
 # ── 気分選択 ─────────────────────────────────────────────
 
