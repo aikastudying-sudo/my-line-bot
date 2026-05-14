@@ -38,7 +38,7 @@ for var in required_env_vars:
     if not os.environ.get(var):
         logger.error(f"Environment variable {var} is not set")
         raise ValueError(f"Environment variable {var} is not set")
-# ── 環境変数 ──────────────────────────────────────────────
+
 LINE_CHANNEL_ACCESS_TOKEN = os.environ.get("LINE_CHANNEL_ACCESS_TOKEN")
 LINE_CHANNEL_SECRET = os.environ.get("LINE_CHANNEL_SECRET")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
@@ -46,8 +46,66 @@ configuration = Configuration(access_token=LINE_CHANNEL_ACCESS_TOKEN)
 handler = WebhookHandler(LINE_CHANNEL_SECRET)
 genai.configure(api_key=GEMINI_API_KEY)
 
-# ── ユーザーセッション管理（本番はRedis等に置き換え推奨） ──
+# ── ユーザーセッション管理 ────────────────────────────────
+# 開発環境用：メモリ保存
+# 本番環境はRedisに置き換え推奨
 user_sessions: dict[str, dict] = {}
+
+# Redis接続（本番環境用）
+try:
+    import redis
+    redis_client = redis.Redis(
+        host=os.environ.get("REDIS_HOST", "localhost"),
+        port=int(os.environ.get("REDIS_PORT", 6379)),
+        db=0,
+        decode_responses=True,
+        socket_connect_timeout=5
+    )
+    # 接続テスト
+    redis_client.ping()
+    USE_REDIS = True
+    logger.info("Redis connected")
+except Exception as e:
+    logger.warning(f"Redis not available, using memory session: {e}")
+    USE_REDIS = False
+
+
+def get_user_session(user_id: str) -> dict:
+    """ユーザーセッションを取得"""
+    if USE_REDIS:
+        try:
+            data = redis_client.get(f"session:{user_id}")
+            return json.loads(data) if data else {}
+        except Exception as e:
+            logger.error(f"Redis get error: {e}")
+            return user_sessions.get(user_id, {})
+    else:
+        return user_sessions.get(user_id, {})
+
+
+def set_user_session(user_id: str, session: dict):
+    """ユーザーセッションを保存"""
+    if USE_REDIS:
+        try:
+            redis_client.setex(f"session:{user_id}", 3600, json.dumps(session))
+        except Exception as e:
+            logger.error(f"Redis set error: {e}")
+            user_sessions[user_id] = session
+    else:
+        user_sessions[user_id] = session
+
+
+def delete_user_session(user_id: str):
+    """ユーザーセッションを削除"""
+    if USE_REDIS:
+        try:
+            redis_client.delete(f"session:{user_id}")
+        except Exception as e:
+            logger.error(f"Redis delete error: {e}")
+            user_sessions.pop(user_id, None)
+    else:
+        user_sessions.pop(user_id, None)
+
 
 # ── 定数 ──────────────────────────────────────────────────
 MOODS = ["元気", "疲れ気味", "ストレス", "眠い", "胃が重い", "風邪気味"]
@@ -170,24 +228,18 @@ def send_mode_select(reply_token: str, api: MessagingApi):
             ],
         },
     }
-     # 不要な FlexMessage などを消して、これだけにします
-     line_bot_api.reply_message(
-         ReplyMessageRequest(
-             reply_token=event.reply_token,
-             messages=[TextMessage(text=ai_response)]
-         )
-     ])
-api.reply_message(
-     ReplyMessageRequest(
-         reply_token=reply_token,
-         messages=[
-             FlexMessage(
-                 alt_text="モード選択",
-                 contents=FlexContainer.from_dict(flex),
-             )
-         ],
-     )
-)
+    api.reply_message(
+        ReplyMessageRequest(
+            reply_token=reply_token,
+            messages=[
+                FlexMessage(
+                    alt_text="モード選択",
+                    contents=FlexContainer.from_dict(flex),
+                )
+            ],
+        )
+    )
+
 
 # ── 気分選択 ─────────────────────────────────────────────
 
@@ -242,12 +294,13 @@ def get_normal_recommendation(mood: str, conbini: str) -> str:
 ・おすすめポイント
 を簡潔に、LINEメッセージとして読みやすい形式で返してください。
 """
-    response = model.generate_content(prompt, timeout=30)
+        response = model.generate_content(prompt, timeout=30)
         logger.info(f"Gemini recommendation generated for {mood} at {conbini}")
         return response.text
     except Exception as e:
         logger.error(f"Gemini API Error (normal mode): {e}")
         return f"申し訳ございません。AI による提案が一時的に利用できません。\nエラー: {str(e)}"
+
 
 def get_diet_recommendation(mood: str, nutritionist_type: str) -> str:
     """ダイエットモード：様々な性格の栄養士が提案"""
@@ -276,7 +329,7 @@ def get_diet_recommendation(mood: str, nutritionist_type: str) -> str:
 
 全体を300文字以内でまとめてください。
 """
-    response = model.generate_content(prompt, timeout=30)
+        response = model.generate_content(prompt, timeout=30)
         logger.info(f"Gemini recommendation generated for diet mode ({nutritionist_type})")
         return response.text
     except Exception as e:
@@ -401,7 +454,6 @@ def on_message(event: MessageEvent):
         logger.error(f"Message handler error: {e}")
 
 
-
 @handler.add(PostbackEvent)
 def on_postback(event: PostbackEvent):
     try:
@@ -416,6 +468,8 @@ def on_postback(event: PostbackEvent):
     except Exception as e:
         logger.error(f"Postback handler error: {e}")
 
+
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 8000))
     app.run(host="0.0.0.0", port=port, debug=False)
+
