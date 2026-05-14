@@ -452,23 +452,42 @@ def on_message(event: MessageEvent):
             )
     except Exception as e:
         logger.error(f"Message handler error: {e}")
-
-
-@handler.add(PostbackEvent)
-def on_postback(event: PostbackEvent):
+@handler.add(MessageEvent, message=TextMessageContent)
+def handle_message(event: MessageEvent):
+    user_id = event.source.user_id
+    user_text = event.message.text
+    
+    # Geminiに相談（既存のチャットセッションを使って回答生成）
     try:
-        with ApiClient(configuration) as api_client:
-            api = MessagingApi(api_client)
-            handle_postback(
-                event.source.user_id,
-                event.postback.data,
-                event.reply_token,
-                api,
-            )
+        model = genai.GenerativeModel("gemini-1.5-flash")
+        response = model.generate_content(user_text)
+        ai_response = response.text
     except Exception as e:
-        logger.error(f"Postback handler error: {e}")
+        ai_response = "ごめんね、ちょっと考えがまとまらなかったよ。もう一度送ってみて！"
 
+    # ボタン（クイックリプライ）を作成
+    quick_reply_buttons = {
+        "items": [
+            {"type": "action", "action": {"type": "message", "label": "通常モード", "text": "スタート"}},
+            {"type": "action", "action": {"type": "message", "label": "ダイエットモード", "text": "ダイエットモード"}},
+            {"type": "action", "action": {"type": "message", "label": "おすすめ教えて", "text": "今日のおすすめは？"}}
+        ]
+    }
 
+    # 返信を送る（テキスト + ボタン）
+    with ApiClient(configuration) as api_client:
+        api = MessagingApi(api_client)
+        api.reply_message(
+            ReplyMessageRequest(
+                reply_token=event.reply_token,
+                messages=[
+                    TextMessage(
+                        text=ai_response,
+                        quickReply=quick_reply_buttons
+                    )
+                ]
+            )
+        )
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 8000))
     app.run(host="0.0.0.0", port=port, debug=False)
