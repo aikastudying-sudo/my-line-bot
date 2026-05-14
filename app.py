@@ -28,9 +28,9 @@ from linebot.v3.webhooks import (
 app = Flask(__name__)
 
 # ── 環境変数 ──────────────────────────────────────────────
-LINE_CHANNEL_ACCESS_TOKEN = "あなたのアクセストークンをここに貼る"
-LINE_CHANNEL_SECRET = "あなたのチャネルシークレットをここに貼る"
-GEMINI_API_KEY = "あなたのGemini APIキーをここに貼る"
+LINE_CHANNEL_ACCESS_TOKEN = os.environ.get("LINE_CHANNEL_ACCESS_TOKEN")
+LINE_CHANNEL_SECRET = os.environ.get("LINE_CHANNEL_SECRET")
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 configuration = Configuration(access_token=LINE_CHANNEL_ACCESS_TOKEN)
 handler = WebhookHandler(LINE_CHANNEL_SECRET)
 genai.configure(api_key=GEMINI_API_KEY)
