@@ -1,0 +1,382 @@
+"""
+LINE健康コンビニBot
+- 通常モード：気分とコンビニを選んで健康商品を提案
+- ダイエットモード：Gemini APIで様々な性格の栄養士が商品を提案
+"""
+
+import os
+import json
+import google.generativeai as genai
+from flask import Flask, request, abort
+from linebot.v3 import WebhookHandler
+from linebot.v3.exceptions import InvalidSignatureError
+from linebot.v3.messaging import (
+    Configuration,
+    ApiClient,
+    MessagingApi,
+    ReplyMessageRequest,
+    TextMessage,
+    FlexMessage,
+    FlexContainer,
+)
+from linebot.v3.webhooks import (
+    MessageEvent,
+    TextMessageContent,
+    PostbackEvent,
+)
+
+app = Flask(__name__)
+
+# ── 環境変数 ──────────────────────────────────────────────
+LINE_CHANNEL_ACCESS_TOKEN = "あなたのアクセストークンをここに貼る"
+LINE_CHANNEL_SECRET = "あなたのチャネルシークレットをここに貼る"
+GEMINI_API_KEY = "あなたのGemini APIキーをここに貼る"
+configuration = Configuration(access_token=LINE_CHANNEL_ACCESS_TOKEN)
+handler = WebhookHandler(LINE_CHANNEL_SECRET)
+genai.configure(api_key=GEMINI_API_KEY)
+
+# ── ユーザーセッション管理（本番はRedis等に置き換え推奨） ──
+user_sessions: dict[str, dict] = {}
+
+# ── 定数 ──────────────────────────────────────────────────
+MOODS = ["元気", "疲れ気味", "ストレス", "眠い", "胃が重い", "風邪気味"]
+CONBINIS = ["セブンイレブン", "ファミリーマート", "ローソン"]
+NUTRITIONIST_TYPES = ["優しい", "毒舌", "ストイック", "励ます系"]
+
+# ── Flex Message ヘルパー ─────────────────────────────────
+
+def make_bubble(title: str, body_text: str, color: str = "#00B900") -> dict:
+    return {
+        "type": "bubble",
+        "header": {
+            "type": "box",
+            "layout": "vertical",
+            "backgroundColor": color,
+            "contents": [
+                {
+                    "type": "text",
+                    "text": title,
+                    "color": "#FFFFFF",
+                    "weight": "bold",
+                    "size": "md",
+                    "wrap": True,
+                }
+            ],
+        },
+        "body": {
+            "type": "box",
+            "layout": "vertical",
+            "contents": [
+                {
+                    "type": "text",
+                    "text": body_text,
+                    "wrap": True,
+                    "size": "sm",
+                    "color": "#333333",
+                }
+            ],
+        },
+    }
+
+
+def make_quick_reply_text(label: str, text: str) -> dict:
+    return {
+        "type": "action",
+        "action": {"type": "message", "label": label, "text": text},
+    }
+
+
+def make_postback_action(label: str, data: str, display: str = "") -> dict:
+    return {
+        "type": "action",
+        "action": {
+            "type": "postback",
+            "label": label,
+            "data": data,
+            "displayText": display or label,
+        },
+    }
+
+
+def quick_reply_message(text: str, items: list[dict]) -> TextMessage:
+    return TextMessage(
+        text=text,
+        quickReply={"items": items},
+    )
+
+
+# ── モード選択メッセージ ──────────────────────────────────
+
+def send_mode_select(reply_token: str, api: MessagingApi):
+    flex = {
+        "type": "bubble",
+        "body": {
+            "type": "box",
+            "layout": "vertical",
+            "spacing": "md",
+            "contents": [
+                {
+                    "type": "text",
+                    "text": "🥗 健康コンビニBot",
+                    "weight": "bold",
+                    "size": "xl",
+                },
+                {
+                    "type": "text",
+                    "text": "モードを選んでください",
+                    "color": "#888888",
+                    "size": "sm",
+                },
+            ],
+        },
+        "footer": {
+            "type": "box",
+            "layout": "vertical",
+            "spacing": "sm",
+            "contents": [
+                {
+                    "type": "button",
+                    "style": "primary",
+                    "color": "#00B900",
+                    "action": {
+                        "type": "postback",
+                        "label": "🌿 通常モード",
+                        "data": "mode=normal",
+                        "displayText": "通常モードを選択",
+                    },
+                },
+                {
+                    "type": "button",
+                    "style": "primary",
+                    "color": "#FF6B6B",
+                    "action": {
+                        "type": "postback",
+                        "label": "🔥 ダイエットモード",
+                        "data": "mode=diet",
+                        "displayText": "ダイエットモードを選択",
+                    },
+                },
+            ],
+        },
+    }
+    api.reply_message(
+        ReplyMessageRequest(
+            reply_token=reply_token,
+            messages=[
+                FlexMessage(
+                    alt_text="モード選択",
+                    contents=FlexContainer.from_dict(flex),
+                )
+            ],
+        )
+    )
+
+
+# ── 気分選択 ─────────────────────────────────────────────
+
+def send_mood_select(reply_token: str, api: MessagingApi):
+    items = [make_quick_reply_text(m, f"気分:{m}") for m in MOODS]
+    api.reply_message(
+        ReplyMessageRequest(
+            reply_token=reply_token,
+            messages=[quick_reply_message("今日の気分は？", items)],
+        )
+    )
+
+
+# ── コンビニ選択 ──────────────────────────────────────────
+
+def send_conbini_select(reply_token: str, api: MessagingApi):
+    items = [make_quick_reply_text(c, f"コンビニ:{c}") for c in CONBINIS]
+    api.reply_message(
+        ReplyMessageRequest(
+            reply_token=reply_token,
+            messages=[quick_reply_message("どのコンビニにいますか？", items)],
+        )
+    )
+
+
+# ── 栄養士タイプ選択（ダイエットモード） ─────────────────
+
+def send_nutritionist_select(reply_token: str, api: MessagingApi):
+    items = [make_quick_reply_text(t, f"栄養士:{t}") for t in NUTRITIONIST_TYPES]
+    api.reply_message(
+        ReplyMessageRequest(
+            reply_token=reply_token,
+            messages=[quick_reply_message("どんな栄養士に相談する？", items)],
+        )
+    )
+
+
+# ── Gemini API 呼び出し ───────────────────────────────────
+
+def get_normal_recommendation(mood: str, conbini: str) -> str:
+    model = genai.GenerativeModel("gemini-1.5-flash")
+    prompt = f"""
+あなたは管理栄養士です。
+今日の気分：{mood}
+コンビニ：{conbini}
+
+上記の条件で、{conbini}で買える一番健康に良い商品を1〜3品提案してください。
+・商品名（実在する商品）
+・なぜ今日の気分にいいのか
+・おすすめポイント
+を簡潔に、LINEメッセージとして読みやすい形式で返してください。
+"""
+    response = model.generate_content(prompt)
+    return response.text
+
+
+def get_diet_recommendation(mood: str, nutritionist_type: str) -> str:
+    model = genai.GenerativeModel("gemini-1.5-flash")
+
+    personality_map = {
+        "優しい": "とても優しく寄り添うように、温かい言葉で励ましながら",
+        "毒舌": "毒舌キャラとして、辛口コメントを交えながらも的確に（でも愛のある毒舌で）",
+        "ストイック": "ストイックに結果にこだわり、感情抜きで科学的根拠に基づいて",
+        "励ます系": "ポジティブで熱血に、全力で背中を押しながら",
+    }
+    personality = personality_map.get(nutritionist_type, "丁寧に")
+
+    prompt = f"""
+あなたは{nutritionist_type}な性格の管理栄養士です。
+今日の気分：{mood}
+{personality}アドバイスしてください。
+
+セブンイレブン・ファミリーマート・ローソンそれぞれで
+ダイエット中に買うべき具体的な商品（実在する商品名）を1〜2品ずつ提案してください。
+
+・各コンビニの商品名とその理由
+・{nutritionist_type}らしいキャラクターのコメントも一言添えて
+・LINEで読みやすい形式で
+
+全体を300文字以内でまとめてください。
+"""
+    response = model.generate_content(prompt)
+    return response.text
+
+
+# ── メッセージ処理 ────────────────────────────────────────
+
+def handle_text(user_id: str, text: str, reply_token: str, api: MessagingApi):
+    session = user_sessions.get(user_id, {})
+
+    # 気分の返答
+    if text.startswith("気分:"):
+        mood = text.replace("気分:", "")
+        session["mood"] = mood
+        user_sessions[user_id] = session
+        mode = session.get("mode", "normal")
+
+        if mode == "diet":
+            send_nutritionist_select(reply_token, api)
+        else:
+            send_conbini_select(reply_token, api)
+        return
+
+    # コンビニの返答（通常モード）
+    if text.startswith("コンビニ:"):
+        conbini = text.replace("コンビニ:", "")
+        mood = session.get("mood", "元気")
+        recommendation = get_normal_recommendation(mood, conbini)
+
+        bubble = make_bubble(
+            f"🏪 {conbini} のおすすめ（{mood}の日）",
+            recommendation,
+            "#00B900",
+        )
+        api.reply_message(
+            ReplyMessageRequest(
+                reply_token=reply_token,
+                messages=[
+                    FlexMessage(
+                        alt_text="健康商品のおすすめ",
+                        contents=FlexContainer.from_dict(bubble),
+                    ),
+                    TextMessage(text="もう一度試すには「スタート」と送ってください！"),
+                ],
+            )
+        )
+        user_sessions.pop(user_id, None)
+        return
+
+    # 栄養士タイプの返答（ダイエットモード）
+    if text.startswith("栄養士:"):
+        nutritionist_type = text.replace("栄養士:", "")
+        mood = session.get("mood", "元気")
+        recommendation = get_diet_recommendation(mood, nutritionist_type)
+
+        bubble = make_bubble(
+            f"🔥 {nutritionist_type}栄養士のダイエット提案",
+            recommendation,
+            "#FF6B6B",
+        )
+        api.reply_message(
+            ReplyMessageRequest(
+                reply_token=reply_token,
+                messages=[
+                    FlexMessage(
+                        alt_text="ダイエット商品のおすすめ",
+                        contents=FlexContainer.from_dict(bubble),
+                    ),
+                    TextMessage(text="もう一度試すには「スタート」と送ってください！"),
+                ],
+            )
+        )
+        user_sessions.pop(user_id, None)
+        return
+
+    # スタート or 初回
+    send_mode_select(reply_token, api)
+
+
+def handle_postback(user_id: str, data: str, reply_token: str, api: MessagingApi):
+    params = dict(item.split("=") for item in data.split("&"))
+    session = user_sessions.get(user_id, {})
+
+    if "mode" in params:
+        session["mode"] = params["mode"]
+        user_sessions[user_id] = session
+        send_mood_select(reply_token, api)
+
+
+# ── Webhook エンドポイント ────────────────────────────────
+
+@app.route("/callback", methods=["POST"])
+def callback():
+    signature = request.headers["X-Line-Signature"]
+    body = request.get_data(as_text=True)
+    try:
+        handler.handle(body, signature)
+    except InvalidSignatureError:
+        abort(400)
+    return "OK"
+
+
+@handler.add(MessageEvent, message=TextMessageContent)
+def on_message(event: MessageEvent):
+    with ApiClient(configuration) as api_client:
+        api = MessagingApi(api_client)
+        handle_text(
+            event.source.user_id,
+            event.message.text.strip(),
+            event.reply_token,
+            api,
+        )
+
+
+@handler.add(PostbackEvent)
+def on_postback(event: PostbackEvent):
+    with ApiClient(configuration) as api_client:
+        api = MessagingApi(api_client)
+        handle_postback(
+            event.source.user_id,
+            event.postback.data,
+            event.reply_token,
+            api,
+        )
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", 8000))
+    app.run(host="0.0.0.0", port=port, debug=False)
