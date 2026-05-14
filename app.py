@@ -159,21 +159,13 @@ def send_mode_select(reply_token: str, api: MessagingApi):
             ],
         },
     }
-    # 修正イメージ（ReplyMessage の部分）
-line_bot_api.reply_message(
-    ReplyMessageRequest(
-        reply_token=event.reply_token,
-        messages=[TextMessage(text=ai_response)] # ai_response は Gemini の回答
-    )
-)
-                FlexMessage(
-                    alt_text="モード選択",
-                    contents=FlexContainer.from_dict(flex),
-                )
-            ],
-        )
-    )
-
+   # 不要な FlexMessage などを消して、これだけにします
+        line_bot_api.reply_message(
+            ReplyMessageRequest(
+                reply_token=event.reply_token,
+                messages=[TextMessage(text=ai_response)]
+            )
+        ])
 
 # ── 気分選択 ─────────────────────────────────────────────
 
