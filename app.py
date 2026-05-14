@@ -453,40 +453,60 @@ def on_message(event: MessageEvent):
     except Exception as e:
         logger.error(f"Message handler error: {e}")
 @handler.add(MessageEvent, message=TextMessageContent)
-def handle_message(event: MessageEvent):
-    user_text = event.message.text
+def handle_all_messages(event: MessageEvent):
+    user_id = event.source.user_id
+    user_text = event.message.text.strip()
     
+    # 1. 「スタート」や「気分:」などの特殊なキーワードの処理（既存の handle_text を使う）
+    # 2. それ以外の自由な会話は Gemini が担当する
     try:
-        model = genai.GenerativeModel("gemini-1.5-flash")
-        response = model.generate_content(user_text)
-        ai_response = response.text
-    except Exception as e:
-        ai_response = "ごめんね、エラーになっちゃった。もう一度送ってみて！"
+        with ApiClient(configuration) as api_client:
+            api = MessagingApi(api_client)
+            
+            # 特殊キーワード（スタート、気分、コンビニ、栄養士）の判定
+            special_keywords = ["スタート", "気分:", "コンビニ:", "栄養士:"]
+            if any(user_text.startswith(kw) for kw in special_keywords) or user_text == "スタート":
+                handle_text(user_id, user_text, event.reply_token, api)
+                return
 
-    # ボタンの設定（MessageAction オブジェクトを明示的に使います）
-    from linebot.v3.messaging import QuickReply, QuickReplyItem, MessageAction
-    
-    quick_reply_buttons = QuickReply(
-        items=[
-            QuickReplyItem(action=MessageAction(label="最初から", text="スタート")),
-            QuickReplyItem(action=MessageAction(label="ダイエット", text="ダイエットモード")),
-            QuickReplyItem(action=MessageAction(label="おすすめ", text="おすすめ教えて"))
-        ]
-    )
+            # それ以外のメッセージは Gemini に聞く
+            model = genai.GenerativeModel("gemini-1.5-flash")
+            response = model.generate_content(user_text)
+            ai_response = response.text
 
-    with ApiClient(configuration) as api_client:
-        api = MessagingApi(api_client)
-        api.reply_message(
-            ReplyMessageRequest(
-                reply_token=event.reply_token,
-                messages=[
-                    TextMessage(
-                        text=ai_response,
-                        quickReply=quick_reply_buttons  # ここで正しくセット
-                    )
+            # ボタンの設定
+            from linebot.v3.messaging import QuickReply, QuickReplyItem, MessageAction
+            quick_reply_buttons = QuickReply(
+                items=[
+                    QuickReplyItem(action=MessageAction(label="最初から", text="スタート")),
+                    QuickReplyItem(action=MessageAction(label="ダイエット", text="ダイエットモード")),
+                    QuickReplyItem(action=MessageAction(label="おすすめ", text="おすすめ教えて"))
                 ]
             )
-        )
+
+            # 返信
+            api.reply_message(
+                ReplyMessageRequest(
+                    reply_token=event.reply_token,
+                    messages=[
+                        TextMessage(
+                            text=ai_response,
+                            quickReply=quick_reply_buttons
+                        )
+                    ]
+                )
+            )
+    except Exception as e:
+        logger.error(f"Error in handle_all_messages: {e}")
+        # 万が一のエラー時の返信
+        with ApiClient(configuration) as api_client:
+            api = MessagingApi(api_client)
+            api.reply_message(
+                ReplyMessageRequest(
+                    reply_token=event.reply_token,
+                    messages=[TextMessage(text="少し時間が経ってからもう一度送ってみてね！")]
+                )
+            )
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 8000))
     app.run(host="0.0.0.0", port=port, debug=False)
