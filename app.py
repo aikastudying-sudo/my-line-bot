@@ -454,27 +454,26 @@ def on_message(event: MessageEvent):
         logger.error(f"Message handler error: {e}")
 @handler.add(MessageEvent, message=TextMessageContent)
 def handle_message(event: MessageEvent):
-    user_id = event.source.user_id
     user_text = event.message.text
     
-    # Geminiに相談（既存のチャットセッションを使って回答生成）
     try:
         model = genai.GenerativeModel("gemini-1.5-flash")
         response = model.generate_content(user_text)
         ai_response = response.text
     except Exception as e:
-        ai_response = "ごめんね、ちょっと考えがまとまらなかったよ。もう一度送ってみて！"
+        ai_response = "ごめんね、エラーになっちゃった。もう一度送ってみて！"
 
-    # ボタン（クイックリプライ）を作成
-    quick_reply_buttons = {
-        "items": [
-            {"type": "action", "action": {"type": "message", "label": "通常モード", "text": "スタート"}},
-            {"type": "action", "action": {"type": "message", "label": "ダイエットモード", "text": "ダイエットモード"}},
-            {"type": "action", "action": {"type": "message", "label": "おすすめ教えて", "text": "今日のおすすめは？"}}
+    # ボタンの設定（MessageAction オブジェクトを明示的に使います）
+    from linebot.v3.messaging import QuickReply, QuickReplyItem, MessageAction
+    
+    quick_reply_buttons = QuickReply(
+        items=[
+            QuickReplyItem(action=MessageAction(label="最初から", text="スタート")),
+            QuickReplyItem(action=MessageAction(label="ダイエット", text="ダイエットモード")),
+            QuickReplyItem(action=MessageAction(label="おすすめ", text="おすすめ教えて"))
         ]
-    }
+    )
 
-    # 返信を送る（テキスト + ボタン）
     with ApiClient(configuration) as api_client:
         api = MessagingApi(api_client)
         api.reply_message(
@@ -483,7 +482,7 @@ def handle_message(event: MessageEvent):
                 messages=[
                     TextMessage(
                         text=ai_response,
-                        quickReply=quick_reply_buttons
+                        quickReply=quick_reply_buttons  # ここで正しくセット
                     )
                 ]
             )
