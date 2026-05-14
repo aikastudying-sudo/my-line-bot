@@ -6,6 +6,7 @@ LINE健康コンビニBot
 
 import os
 import json
+import logging
 import google.generativeai as genai
 from flask import Flask, request, abort
 from linebot.v3 import WebhookHandler
@@ -27,6 +28,16 @@ from linebot.v3.webhooks import (
 
 app = Flask(__name__)
 
+# ── ロギング設定 ──────────────────────────────────────────
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+# ── 環境変数チェック ──────────────────────────────────────
+required_env_vars = ["LINE_CHANNEL_ACCESS_TOKEN", "LINE_CHANNEL_SECRET", "GEMINI_API_KEY"]
+for var in required_env_vars:
+    if not os.environ.get(var):
+        logger.error(f"Environment variable {var} is not set")
+        raise ValueError(f"Environment variable {var} is not set")
 # ── 環境変数 ──────────────────────────────────────────────
 LINE_CHANNEL_ACCESS_TOKEN = os.environ.get("LINE_CHANNEL_ACCESS_TOKEN")
 LINE_CHANNEL_SECRET = os.environ.get("LINE_CHANNEL_SECRET")
@@ -159,13 +170,17 @@ def send_mode_select(reply_token: str, api: MessagingApi):
             ],
         },
     }
-   # 不要な FlexMessage などを消して、これだけにします
-        line_bot_api.reply_message(
-            ReplyMessageRequest(
-                reply_token=event.reply_token,
-                messages=[TextMessage(text=ai_response)]
-            )
-        ])
+    api.reply_message(
+        ReplyMessageRequest(
+            reply_token=reply_token,
+            messages=[
+                FlexMessage(
+                    alt_text="モード選択",
+                    contents=FlexContainer.from_dict(flex),
+                )
+            ],
+        )
+    )
 
 # ── 気分選択 ─────────────────────────────────────────────
 
@@ -206,8 +221,10 @@ def send_nutritionist_select(reply_token: str, api: MessagingApi):
 # ── Gemini API 呼び出し ───────────────────────────────────
 
 def get_normal_recommendation(mood: str, conbini: str) -> str:
-    model = genai.GenerativeModel("gemini-1.5-flash")
-    prompt = f"""
+    """通常モード：気分に合わせた商品推奨"""
+    try:
+        model = genai.GenerativeModel("gemini-1.5-flash")
+        prompt = f"""
 あなたは管理栄養士です。
 今日の気分：{mood}
 コンビニ：{conbini}
@@ -218,22 +235,27 @@ def get_normal_recommendation(mood: str, conbini: str) -> str:
 ・おすすめポイント
 を簡潔に、LINEメッセージとして読みやすい形式で返してください。
 """
-    response = model.generate_content(prompt)
-    return response.text
-
+    response = model.generate_content(prompt, timeout=30)
+        logger.info(f"Gemini recommendation generated for {mood} at {conbini}")
+        return response.text
+    except Exception as e:
+        logger.error(f"Gemini API Error (normal mode): {e}")
+        return f"申し訳ございません。AI による提案が一時的に利用できません。\nエラー: {str(e)}"
 
 def get_diet_recommendation(mood: str, nutritionist_type: str) -> str:
-    model = genai.GenerativeModel("gemini-1.5-flash")
+    """ダイエットモード：様々な性格の栄養士が提案"""
+    try:
+        model = genai.GenerativeModel("gemini-1.5-flash")
 
-    personality_map = {
-        "優しい": "とても優しく寄り添うように、温かい言葉で励ましながら",
-        "毒舌": "毒舌キャラとして、辛口コメントを交えながらも的確に（でも愛のある毒舌で）",
-        "ストイック": "ストイックに結果にこだわり、感情抜きで科学的根拠に基づいて",
-        "励ます系": "ポジティブで熱血に、全力で背中を押しながら",
-    }
-    personality = personality_map.get(nutritionist_type, "丁寧に")
+        personality_map = {
+            "優しい": "とても優しく寄り添うように、温かい言葉で励ましながら",
+            "毒舌": "毒舌キャラとして、辛口コメントを交えながらも的確に（でも愛のある毒舌で）",
+            "ストイック": "ストイックに結果にこだわり、感情抜きで科学的根拠に基づいて",
+            "励ます系": "ポジティブで熱血に、全力で背中を押しながら",
+        }
+        personality = personality_map.get(nutritionist_type, "丁寧に")
 
-    prompt = f"""
+        prompt = f"""
 あなたは{nutritionist_type}な性格の管理栄養士です。
 今日の気分：{mood}
 {personality}アドバイスしてください。
@@ -247,20 +269,24 @@ def get_diet_recommendation(mood: str, nutritionist_type: str) -> str:
 
 全体を300文字以内でまとめてください。
 """
-    response = model.generate_content(prompt)
-    return response.text
+    response = model.generate_content(prompt, timeout=30)
+        logger.info(f"Gemini recommendation generated for diet mode ({nutritionist_type})")
+        return response.text
+    except Exception as e:
+        logger.error(f"Gemini API Error (diet mode): {e}")
+        return f"申し訳ございません。AI による提案が一時的に利用できません。\nエラー: {str(e)}"
 
 
 # ── メッセージ処理 ────────────────────────────────────────
 
 def handle_text(user_id: str, text: str, reply_token: str, api: MessagingApi):
-    session = user_sessions.get(user_id, {})
+    session = get_user_session(user_id)
 
     # 気分の返答
     if text.startswith("気分:"):
         mood = text.replace("気分:", "")
         session["mood"] = mood
-        user_sessions[user_id] = session
+        set_user_session(user_id, session)
         mode = session.get("mode", "normal")
 
         if mode == "diet":
@@ -292,7 +318,7 @@ def handle_text(user_id: str, text: str, reply_token: str, api: MessagingApi):
                 ],
             )
         )
-        user_sessions.pop(user_id, None)
+        delete_user_session(user_id)
         return
 
     # 栄養士タイプの返答（ダイエットモード）
@@ -318,7 +344,7 @@ def handle_text(user_id: str, text: str, reply_token: str, api: MessagingApi):
                 ],
             )
         )
-        user_sessions.pop(user_id, None)
+        delete_user_session(user_id)
         return
 
     # スタート or 初回
@@ -327,11 +353,11 @@ def handle_text(user_id: str, text: str, reply_token: str, api: MessagingApi):
 
 def handle_postback(user_id: str, data: str, reply_token: str, api: MessagingApi):
     params = dict(item.split("=") for item in data.split("&"))
-    session = user_sessions.get(user_id, {})
+    session = get_user_session(user_id)
 
     if "mode" in params:
         session["mode"] = params["mode"]
-        user_sessions[user_id] = session
+        set_user_session(user_id, session)
         send_mood_select(reply_token, api)
 
 
@@ -343,34 +369,45 @@ def callback():
     body = request.get_data(as_text=True)
     try:
         handler.handle(body, signature)
+        logger.info("Webhook processed successfully")
     except InvalidSignatureError:
+        logger.error("Invalid LINE signature")
         abort(400)
+    except Exception as e:
+        logger.error(f"Webhook error: {e}")
+        abort(500)
     return "OK"
 
 
 @handler.add(MessageEvent, message=TextMessageContent)
 def on_message(event: MessageEvent):
-    with ApiClient(configuration) as api_client:
-        api = MessagingApi(api_client)
-        handle_text(
-            event.source.user_id,
-            event.message.text.strip(),
-            event.reply_token,
-            api,
-        )
+    try:
+        with ApiClient(configuration) as api_client:
+            api = MessagingApi(api_client)
+            handle_text(
+                event.source.user_id,
+                event.message.text.strip(),
+                event.reply_token,
+                api,
+            )
+    except Exception as e:
+        logger.error(f"Message handler error: {e}")
+
 
 
 @handler.add(PostbackEvent)
 def on_postback(event: PostbackEvent):
-    with ApiClient(configuration) as api_client:
-        api = MessagingApi(api_client)
-        handle_postback(
-            event.source.user_id,
-            event.postback.data,
-            event.reply_token,
-            api,
-        )
-
+    try:
+        with ApiClient(configuration) as api_client:
+            api = MessagingApi(api_client)
+            handle_postback(
+                event.source.user_id,
+                event.postback.data,
+                event.reply_token,
+                api,
+            )
+    except Exception as e:
+        logger.error(f"Postback handler error: {e}")
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 8000))
