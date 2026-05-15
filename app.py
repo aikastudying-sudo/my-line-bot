@@ -52,7 +52,7 @@ handler = WebhookHandler(LINE_CHANNEL_SECRET)
 
 # 新しいSDKのクライアント初期化
 gemini_client = genai.Client(api_key=GEMINI_API_KEY)
-GEMINI_MODEL = "gemini-2.0-flash"
+GEMINI_MODEL = "gemini-1.5-flash"
 
 # ── ユーザーセッション管理 ────────────────────────────────
 user_sessions: dict[str, dict] = {}
