@@ -470,8 +470,9 @@ def handle_all_messages(event: MessageEvent):
                 handle_text(user_id, user_text, event.reply_token, api)
                 return
 
+            # モデルの指定を「1.5-flash」にし、名前の前に models/ を付けます
             genai.configure(api_key=GEMINI_API_KEY)
-            model = genai.GenerativeModel("gemini-1.5-flash")
+            model = genai.GenerativeModel('models/gemini-1.5-flash')
            
             response = model.generate_content(user_text)
             ai_response = response.text
