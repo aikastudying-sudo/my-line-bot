@@ -7,7 +7,8 @@ LINE健康コンビニBot
 import os
 import json
 import logging
-import google.generativeai as genai
+from google import genai
+from google.genai import types
 from flask import Flask, request, abort
 from linebot.v3 import WebhookHandler
 from linebot.v3.exceptions import InvalidSignatureError
@@ -45,14 +46,17 @@ for var in required_env_vars:
 LINE_CHANNEL_ACCESS_TOKEN = os.environ.get("LINE_CHANNEL_ACCESS_TOKEN")
 LINE_CHANNEL_SECRET = os.environ.get("LINE_CHANNEL_SECRET")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
+
 configuration = Configuration(access_token=LINE_CHANNEL_ACCESS_TOKEN)
 handler = WebhookHandler(LINE_CHANNEL_SECRET)
-genai.configure(api_key=GEMINI_API_KEY)
+
+# 新しいSDKのクライアント初期化
+gemini_client = genai.Client(api_key=GEMINI_API_KEY)
+GEMINI_MODEL = "gemini-2.0-flash"
 
 # ── ユーザーセッション管理 ────────────────────────────────
 user_sessions: dict[str, dict] = {}
 
-# Redis接続（本番環境用・任意）
 try:
     import redis
     redis_client = redis.Redis(
@@ -106,7 +110,7 @@ CONBINIS = ["セブンイレブン", "ファミリーマート", "ローソン"]
 NUTRITIONIST_TYPES = ["優しい", "毒舌", "ストイック", "励ます系"]
 SPECIAL_KEYWORDS = ["スタート", "気分:", "コンビニ:", "栄養士:"]
 
-# ── Flex Message ヘルパー ─────────────────────────────────
+# ── Flex / QuickReply ヘルパー ────────────────────────────
 
 def make_bubble(title: str, body_text: str, color: str = "#00B900") -> dict:
     return {
@@ -143,17 +147,11 @@ def make_bubble(title: str, body_text: str, color: str = "#00B900") -> dict:
 
 
 def make_quick_reply_text(label: str, text: str) -> dict:
-    return {
-        "type": "action",
-        "action": {"type": "message", "label": label, "text": text},
-    }
+    return {"type": "action", "action": {"type": "message", "label": label, "text": text}}
 
 
 def quick_reply_message(text: str, items: list[dict]) -> TextMessage:
-    return TextMessage(
-        text=text,
-        quickReply={"items": items},
-    )
+    return TextMessage(text=text, quickReply={"items": items})
 
 
 def restart_quick_reply() -> QuickReply:
@@ -161,7 +159,6 @@ def restart_quick_reply() -> QuickReply:
         items=[
             QuickReplyItem(action=MessageAction(label="最初から", text="スタート")),
             QuickReplyItem(action=MessageAction(label="ダイエット", text="ダイエットモード")),
-            QuickReplyItem(action=MessageAction(label="おすすめ", text="おすすめ教えて")),
         ]
     )
 
@@ -221,60 +218,57 @@ def send_mode_select(reply_token: str, api: MessagingApi):
 def send_mood_select(reply_token: str, api: MessagingApi):
     items = [make_quick_reply_text(m, f"気分:{m}") for m in MOODS]
     api.reply_message(
-        ReplyMessageRequest(
-            reply_token=reply_token,
-            messages=[quick_reply_message("今日の気分は？", items)],
-        )
+        ReplyMessageRequest(reply_token=reply_token, messages=[quick_reply_message("今日の気分は？", items)])
     )
 
 
 def send_conbini_select(reply_token: str, api: MessagingApi):
     items = [make_quick_reply_text(c, f"コンビニ:{c}") for c in CONBINIS]
     api.reply_message(
-        ReplyMessageRequest(
-            reply_token=reply_token,
-            messages=[quick_reply_message("どのコンビニにいますか？", items)],
-        )
+        ReplyMessageRequest(reply_token=reply_token, messages=[quick_reply_message("どのコンビニにいますか？", items)])
     )
 
 
 def send_nutritionist_select(reply_token: str, api: MessagingApi):
     items = [make_quick_reply_text(t, f"栄養士:{t}") for t in NUTRITIONIST_TYPES]
     api.reply_message(
-        ReplyMessageRequest(
-            reply_token=reply_token,
-            messages=[quick_reply_message("どんな栄養士に相談する？", items)],
-        )
+        ReplyMessageRequest(reply_token=reply_token, messages=[quick_reply_message("どんな栄養士に相談する？", items)])
     )
 
 
 # ── Gemini API 呼び出し ───────────────────────────────────
 
+def call_gemini(prompt: str) -> str:
+    response = gemini_client.models.generate_content(
+        model=GEMINI_MODEL,
+        contents=prompt,
+    )
+    return response.text
+
+
 def get_normal_recommendation(mood: str, conbini: str) -> str:
     try:
-        model = genai.GenerativeModel("gemini-1.5-flash-latest")
         prompt = f"""
 あなたは管理栄養士です。
 今日の気分：{mood}
 コンビニ：{conbini}
 
-上記の条件で、{conbini}で買える一番健康に良い商品を1〜3品提案してください。
+{conbini}で買える一番健康に良い商品を1〜3品提案してください。
 ・商品名（実在する商品）
 ・なぜ今日の気分にいいのか
 ・おすすめポイント
-を簡潔に、LINEメッセージとして読みやすい形式で返してください。
+を簡潔に、LINEで読みやすい形式で返してください。
 """
-        response = model.generate_content(prompt)
-        logger.info(f"Normal recommendation generated: {mood} / {conbini}")
-        return response.text
+        result = call_gemini(prompt)
+        logger.info(f"Normal recommendation: {mood} / {conbini}")
+        return result
     except Exception as e:
-        logger.error(f"Gemini API Error (normal): {e}")
+        logger.error(f"Gemini error (normal): {e}")
         return "申し訳ありません。AIによる提案が一時的に利用できません。"
 
 
 def get_diet_recommendation(mood: str, nutritionist_type: str) -> str:
     try:
-        model = genai.GenerativeModel("gemini-1.5-flash-latest")
         personality_map = {
             "優しい": "とても優しく寄り添うように、温かい言葉で励ましながら",
             "毒舌": "毒舌キャラとして、辛口コメントを交えながらも的確に（でも愛のある毒舌で）",
@@ -293,14 +287,13 @@ def get_diet_recommendation(mood: str, nutritionist_type: str) -> str:
 ・各コンビニの商品名とその理由
 ・{nutritionist_type}らしいキャラクターのコメントも一言添えて
 ・LINEで読みやすい形式で
-
-全体を300文字以内でまとめてください。
+・全体300文字以内
 """
-        response = model.generate_content(prompt)
-        logger.info(f"Diet recommendation generated: {mood} / {nutritionist_type}")
-        return response.text
+        result = call_gemini(prompt)
+        logger.info(f"Diet recommendation: {mood} / {nutritionist_type}")
+        return result
     except Exception as e:
-        logger.error(f"Gemini API Error (diet): {e}")
+        logger.error(f"Gemini error (diet): {e}")
         return "申し訳ありません。AIによる提案が一時的に利用できません。"
 
 
@@ -353,7 +346,6 @@ def handle_text(user_id: str, text: str, reply_token: str, api: MessagingApi):
         delete_user_session(user_id)
         return
 
-    # スタート or その他 → モード選択へ
     send_mode_select(reply_token, api)
 
 
@@ -366,7 +358,7 @@ def handle_postback(user_id: str, data: str, reply_token: str, api: MessagingApi
         send_mood_select(reply_token, api)
 
 
-# ── Webhook エンドポイント ────────────────────────────────
+# ── Webhook ───────────────────────────────────────────────
 
 @app.route("/callback", methods=["POST"])
 def callback():
@@ -384,8 +376,6 @@ def callback():
     return "OK"
 
 
-# ── ハンドラー（1つに統合） ───────────────────────────────
-
 @handler.add(MessageEvent, message=TextMessageContent)
 def handle_all_messages(event: MessageEvent):
     user_id = event.source.user_id
@@ -395,22 +385,16 @@ def handle_all_messages(event: MessageEvent):
         with ApiClient(configuration) as api_client:
             api = MessagingApi(api_client)
 
-            # 特殊キーワードはフロー処理へ
             if any(user_text.startswith(kw) for kw in SPECIAL_KEYWORDS):
                 handle_text(user_id, user_text, event.reply_token, api)
                 return
 
-            # それ以外は Gemini が自由回答
-            model = genai.GenerativeModel("gemini-1.5-flash-latest")
-            response = model.generate_content(user_text)
-            ai_response = response.text
-
+            # 自由入力はGeminiが回答
+            ai_response = call_gemini(user_text)
             api.reply_message(
                 ReplyMessageRequest(
                     reply_token=event.reply_token,
-                    messages=[
-                        TextMessage(text=ai_response, quickReply=restart_quick_reply())
-                    ],
+                    messages=[TextMessage(text=ai_response, quickReply=restart_quick_reply())],
                 )
             )
     except Exception as e:
@@ -432,12 +416,7 @@ def handle_all_messages(event: MessageEvent):
 def on_postback(event: PostbackEvent):
     with ApiClient(configuration) as api_client:
         api = MessagingApi(api_client)
-        handle_postback(
-            event.source.user_id,
-            event.postback.data,
-            event.reply_token,
-            api,
-        )
+        handle_postback(event.source.user_id, event.postback.data, event.reply_token, api)
 
 
 if __name__ == "__main__":
