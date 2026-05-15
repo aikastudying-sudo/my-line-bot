@@ -19,6 +19,9 @@ from linebot.v3.messaging import (
     TextMessage,
     FlexMessage,
     FlexContainer,
+    QuickReply,
+    QuickReplyItem,
+    MessageAction,
 )
 from linebot.v3.webhooks import (
     MessageEvent,
@@ -47,11 +50,9 @@ handler = WebhookHandler(LINE_CHANNEL_SECRET)
 genai.configure(api_key=GEMINI_API_KEY)
 
 # ── ユーザーセッション管理 ────────────────────────────────
-# 開発環境用：メモリ保存
-# 本番環境はRedisに置き換え推奨
 user_sessions: dict[str, dict] = {}
 
-# Redis接続（本番環境用）
+# Redis接続（本番環境用・任意）
 try:
     import redis
     redis_client = redis.Redis(
@@ -59,9 +60,8 @@ try:
         port=int(os.environ.get("REDIS_PORT", 6379)),
         db=0,
         decode_responses=True,
-        socket_connect_timeout=5
+        socket_connect_timeout=5,
     )
-    # 接続テスト
     redis_client.ping()
     USE_REDIS = True
     logger.info("Redis connected")
@@ -71,46 +71,40 @@ except Exception as e:
 
 
 def get_user_session(user_id: str) -> dict:
-    """ユーザーセッションを取得"""
     if USE_REDIS:
         try:
             data = redis_client.get(f"session:{user_id}")
             return json.loads(data) if data else {}
         except Exception as e:
             logger.error(f"Redis get error: {e}")
-            return user_sessions.get(user_id, {})
-    else:
-        return user_sessions.get(user_id, {})
+    return user_sessions.get(user_id, {})
 
 
 def set_user_session(user_id: str, session: dict):
-    """ユーザーセッションを保存"""
     if USE_REDIS:
         try:
             redis_client.setex(f"session:{user_id}", 3600, json.dumps(session))
+            return
         except Exception as e:
             logger.error(f"Redis set error: {e}")
-            user_sessions[user_id] = session
-    else:
-        user_sessions[user_id] = session
+    user_sessions[user_id] = session
 
 
 def delete_user_session(user_id: str):
-    """ユーザーセッションを削除"""
     if USE_REDIS:
         try:
             redis_client.delete(f"session:{user_id}")
+            return
         except Exception as e:
             logger.error(f"Redis delete error: {e}")
-            user_sessions.pop(user_id, None)
-    else:
-        user_sessions.pop(user_id, None)
+    user_sessions.pop(user_id, None)
 
 
 # ── 定数 ──────────────────────────────────────────────────
 MOODS = ["元気", "疲れ気味", "ストレス", "眠い", "胃が重い", "風邪気味"]
 CONBINIS = ["セブンイレブン", "ファミリーマート", "ローソン"]
 NUTRITIONIST_TYPES = ["優しい", "毒舌", "ストイック", "励ます系"]
+SPECIAL_KEYWORDS = ["スタート", "気分:", "コンビニ:", "栄養士:"]
 
 # ── Flex Message ヘルパー ─────────────────────────────────
 
@@ -155,18 +149,6 @@ def make_quick_reply_text(label: str, text: str) -> dict:
     }
 
 
-def make_postback_action(label: str, data: str, display: str = "") -> dict:
-    return {
-        "type": "action",
-        "action": {
-            "type": "postback",
-            "label": label,
-            "data": data,
-            "displayText": display or label,
-        },
-    }
-
-
 def quick_reply_message(text: str, items: list[dict]) -> TextMessage:
     return TextMessage(
         text=text,
@@ -174,7 +156,17 @@ def quick_reply_message(text: str, items: list[dict]) -> TextMessage:
     )
 
 
-# ── モード選択メッセージ ──────────────────────────────────
+def restart_quick_reply() -> QuickReply:
+    return QuickReply(
+        items=[
+            QuickReplyItem(action=MessageAction(label="最初から", text="スタート")),
+            QuickReplyItem(action=MessageAction(label="ダイエット", text="ダイエットモード")),
+            QuickReplyItem(action=MessageAction(label="おすすめ", text="おすすめ教えて")),
+        ]
+    )
+
+
+# ── モード選択 ────────────────────────────────────────────
 
 def send_mode_select(reply_token: str, api: MessagingApi):
     flex = {
@@ -184,18 +176,8 @@ def send_mode_select(reply_token: str, api: MessagingApi):
             "layout": "vertical",
             "spacing": "md",
             "contents": [
-                {
-                    "type": "text",
-                    "text": "🥗 健康コンビニBot",
-                    "weight": "bold",
-                    "size": "xl",
-                },
-                {
-                    "type": "text",
-                    "text": "モードを選んでください",
-                    "color": "#888888",
-                    "size": "sm",
-                },
+                {"type": "text", "text": "🥗 健康コンビニBot", "weight": "bold", "size": "xl"},
+                {"type": "text", "text": "モードを選んでください", "color": "#888888", "size": "sm"},
             ],
         },
         "footer": {
@@ -231,17 +213,10 @@ def send_mode_select(reply_token: str, api: MessagingApi):
     api.reply_message(
         ReplyMessageRequest(
             reply_token=reply_token,
-            messages=[
-                FlexMessage(
-                    alt_text="モード選択",
-                    contents=FlexContainer.from_dict(flex),
-                )
-            ],
+            messages=[FlexMessage(alt_text="モード選択", contents=FlexContainer.from_dict(flex))],
         )
     )
 
-
-# ── 気分選択 ─────────────────────────────────────────────
 
 def send_mood_select(reply_token: str, api: MessagingApi):
     items = [make_quick_reply_text(m, f"気分:{m}") for m in MOODS]
@@ -253,8 +228,6 @@ def send_mood_select(reply_token: str, api: MessagingApi):
     )
 
 
-# ── コンビニ選択 ──────────────────────────────────────────
-
 def send_conbini_select(reply_token: str, api: MessagingApi):
     items = [make_quick_reply_text(c, f"コンビニ:{c}") for c in CONBINIS]
     api.reply_message(
@@ -264,8 +237,6 @@ def send_conbini_select(reply_token: str, api: MessagingApi):
         )
     )
 
-
-# ── 栄養士タイプ選択（ダイエットモード） ─────────────────
 
 def send_nutritionist_select(reply_token: str, api: MessagingApi):
     items = [make_quick_reply_text(t, f"栄養士:{t}") for t in NUTRITIONIST_TYPES]
@@ -280,9 +251,7 @@ def send_nutritionist_select(reply_token: str, api: MessagingApi):
 # ── Gemini API 呼び出し ───────────────────────────────────
 
 def get_normal_recommendation(mood: str, conbini: str) -> str:
-    """通常モード：気分に合わせた商品推奨"""
     try:
-        genai.configure(api_key=GEMINI_API_KEY, transport='rest')
         model = genai.GenerativeModel("gemini-1.5-flash-latest")
         prompt = f"""
 あなたは管理栄養士です。
@@ -295,18 +264,16 @@ def get_normal_recommendation(mood: str, conbini: str) -> str:
 ・おすすめポイント
 を簡潔に、LINEメッセージとして読みやすい形式で返してください。
 """
-        response = model.generate_content(prompt, timeout=30)
-        logger.info(f"Gemini recommendation generated for {mood} at {conbini}")
+        response = model.generate_content(prompt)
+        logger.info(f"Normal recommendation generated: {mood} / {conbini}")
         return response.text
     except Exception as e:
-        logger.error(f"Gemini API Error (normal mode): {e}")
-        return f"申し訳ございません。AI による提案が一時的に利用できません。\nエラー: {str(e)}"
+        logger.error(f"Gemini API Error (normal): {e}")
+        return "申し訳ありません。AIによる提案が一時的に利用できません。"
 
 
 def get_diet_recommendation(mood: str, nutritionist_type: str) -> str:
-    """ダイエットモード：様々な性格の栄養士が提案"""
     try:
-        genai.configure(api_key=GEMINI_API_KEY, transport='rest')
         model = genai.GenerativeModel("gemini-1.5-flash-latest")
         personality_map = {
             "優しい": "とても優しく寄り添うように、温かい言葉で励ましながら",
@@ -315,7 +282,6 @@ def get_diet_recommendation(mood: str, nutritionist_type: str) -> str:
             "励ます系": "ポジティブで熱血に、全力で背中を押しながら",
         }
         personality = personality_map.get(nutritionist_type, "丁寧に")
-
         prompt = f"""
 あなたは{nutritionist_type}な性格の管理栄養士です。
 今日の気分：{mood}
@@ -330,12 +296,12 @@ def get_diet_recommendation(mood: str, nutritionist_type: str) -> str:
 
 全体を300文字以内でまとめてください。
 """
-        response = model.generate_content(prompt, timeout=30)
-        logger.info(f"Gemini recommendation generated for diet mode ({nutritionist_type})")
+        response = model.generate_content(prompt)
+        logger.info(f"Diet recommendation generated: {mood} / {nutritionist_type}")
         return response.text
     except Exception as e:
-        logger.error(f"Gemini API Error (diet mode): {e}")
-        return f"申し訳ございません。AI による提案が一時的に利用できません。\nエラー: {str(e)}"
+        logger.error(f"Gemini API Error (diet): {e}")
+        return "申し訳ありません。AIによる提案が一時的に利用できません。"
 
 
 # ── メッセージ処理 ────────────────────────────────────────
@@ -343,38 +309,26 @@ def get_diet_recommendation(mood: str, nutritionist_type: str) -> str:
 def handle_text(user_id: str, text: str, reply_token: str, api: MessagingApi):
     session = get_user_session(user_id)
 
-    # 気分の返答
     if text.startswith("気分:"):
         mood = text.replace("気分:", "")
         session["mood"] = mood
         set_user_session(user_id, session)
-        mode = session.get("mode", "normal")
-
-        if mode == "diet":
+        if session.get("mode") == "diet":
             send_nutritionist_select(reply_token, api)
         else:
             send_conbini_select(reply_token, api)
         return
 
-    # コンビニの返答（通常モード）
     if text.startswith("コンビニ:"):
         conbini = text.replace("コンビニ:", "")
         mood = session.get("mood", "元気")
         recommendation = get_normal_recommendation(mood, conbini)
-
-        bubble = make_bubble(
-            f"🏪 {conbini} のおすすめ（{mood}の日）",
-            recommendation,
-            "#00B900",
-        )
+        bubble = make_bubble(f"🏪 {conbini} のおすすめ（{mood}の日）", recommendation, "#00B900")
         api.reply_message(
             ReplyMessageRequest(
                 reply_token=reply_token,
                 messages=[
-                    FlexMessage(
-                        alt_text="健康商品のおすすめ",
-                        contents=FlexContainer.from_dict(bubble),
-                    ),
+                    FlexMessage(alt_text="健康商品のおすすめ", contents=FlexContainer.from_dict(bubble)),
                     TextMessage(text="もう一度試すには「スタート」と送ってください！"),
                 ],
             )
@@ -382,25 +336,16 @@ def handle_text(user_id: str, text: str, reply_token: str, api: MessagingApi):
         delete_user_session(user_id)
         return
 
-    # 栄養士タイプの返答（ダイエットモード）
     if text.startswith("栄養士:"):
         nutritionist_type = text.replace("栄養士:", "")
         mood = session.get("mood", "元気")
         recommendation = get_diet_recommendation(mood, nutritionist_type)
-
-        bubble = make_bubble(
-            f"🔥 {nutritionist_type}栄養士のダイエット提案",
-            recommendation,
-            "#FF6B6B",
-        )
+        bubble = make_bubble(f"🔥 {nutritionist_type}栄養士のダイエット提案", recommendation, "#FF6B6B")
         api.reply_message(
             ReplyMessageRequest(
                 reply_token=reply_token,
                 messages=[
-                    FlexMessage(
-                        alt_text="ダイエット商品のおすすめ",
-                        contents=FlexContainer.from_dict(bubble),
-                    ),
+                    FlexMessage(alt_text="ダイエット商品のおすすめ", contents=FlexContainer.from_dict(bubble)),
                     TextMessage(text="もう一度試すには「スタート」と送ってください！"),
                 ],
             )
@@ -408,14 +353,13 @@ def handle_text(user_id: str, text: str, reply_token: str, api: MessagingApi):
         delete_user_session(user_id)
         return
 
-    # スタート or 初回
+    # スタート or その他 → モード選択へ
     send_mode_select(reply_token, api)
 
 
 def handle_postback(user_id: str, data: str, reply_token: str, api: MessagingApi):
     params = dict(item.split("=") for item in data.split("&"))
     session = get_user_session(user_id)
-
     if "mode" in params:
         session["mode"] = params["mode"]
         set_user_session(user_id, session)
@@ -440,77 +384,62 @@ def callback():
     return "OK"
 
 
-@handler.add(MessageEvent, message=TextMessageContent)
-def on_message(event: MessageEvent):
-    try:
-        with ApiClient(configuration) as api_client:
-            api = MessagingApi(api_client)
-            handle_text(
-                event.source.user_id,
-                event.message.text.strip(),
-                event.reply_token,
-                api,
-            )
-    except Exception as e:
-        logger.error(f"Message handler error: {e}")
+# ── ハンドラー（1つに統合） ───────────────────────────────
+
 @handler.add(MessageEvent, message=TextMessageContent)
 def handle_all_messages(event: MessageEvent):
     user_id = event.source.user_id
     user_text = event.message.text.strip()
-    
-    # 1. 「スタート」や「気分:」などの特殊なキーワードの処理（既存の handle_text を使う）
-    # 2. それ以外の自由な会話は Gemini が担当する
+
     try:
         with ApiClient(configuration) as api_client:
             api = MessagingApi(api_client)
-            
-            # 特殊キーワード（スタート、気分、コンビニ、栄養士）の判定
-            special_keywords = ["スタート", "気分:", "コンビニ:", "栄養士:"]
-            if any(user_text.startswith(kw) for kw in special_keywords) or user_text == "スタート":
+
+            # 特殊キーワードはフロー処理へ
+            if any(user_text.startswith(kw) for kw in SPECIAL_KEYWORDS):
                 handle_text(user_id, user_text, event.reply_token, api)
                 return
 
-            # モデルの指定を「1.5-flash」にし、名前の前に models/ を付けます
-            genai.configure(api_key=GEMINI_API_KEY)
-            model = genai.GenerativeModel('models/gemini-1.5-flash')
-           
+            # それ以外は Gemini が自由回答
+            model = genai.GenerativeModel("gemini-1.5-flash-latest")
             response = model.generate_content(user_text)
             ai_response = response.text
 
-            # ボタンの設定
-            from linebot.v3.messaging import QuickReply, QuickReplyItem, MessageAction
-            quick_reply_buttons = QuickReply(
-                items=[
-                    QuickReplyItem(action=MessageAction(label="最初から", text="スタート")),
-                    QuickReplyItem(action=MessageAction(label="ダイエット", text="ダイエットモード")),
-                    QuickReplyItem(action=MessageAction(label="おすすめ", text="おすすめ教えて"))
-                ]
-            )
-
-            # 返信
             api.reply_message(
                 ReplyMessageRequest(
                     reply_token=event.reply_token,
                     messages=[
-                        TextMessage(
-                            text=ai_response,
-                            quickReply=quick_reply_buttons
-                        )
-                    ]
+                        TextMessage(text=ai_response, quickReply=restart_quick_reply())
+                    ],
                 )
             )
     except Exception as e:
         logger.error(f"Error in handle_all_messages: {e}")
-        # 万が一のエラー時の返信
-        with ApiClient(configuration) as api_client:
-            api = MessagingApi(api_client)
-            api.reply_message(
-                ReplyMessageRequest(
-                    reply_token=event.reply_token,
-                    messages=[TextMessage(text="少し時間が経ってからもう一度送ってみてね！")]
+        try:
+            with ApiClient(configuration) as api_client:
+                api = MessagingApi(api_client)
+                api.reply_message(
+                    ReplyMessageRequest(
+                        reply_token=event.reply_token,
+                        messages=[TextMessage(text="少し時間が経ってからもう一度送ってみてね！")],
+                    )
                 )
-            )
+        except Exception:
+            pass
+
+
+@handler.add(PostbackEvent)
+def on_postback(event: PostbackEvent):
+    with ApiClient(configuration) as api_client:
+        api = MessagingApi(api_client)
+        handle_postback(
+            event.source.user_id,
+            event.postback.data,
+            event.reply_token,
+            api,
+        )
+
+
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 8000))
     app.run(host="0.0.0.0", port=port, debug=False)
-
