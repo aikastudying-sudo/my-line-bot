@@ -470,7 +470,7 @@ def handle_all_messages(event: MessageEvent):
                 return
 
             # それ以外のメッセージは Gemini に聞く
-            model = genai.GenerativeModel("gemini-pro")
+            model = genai.GenerativeModel("gemini-1.5-flash")
             response = model.generate_content(user_text)
             ai_response = response.text
 
