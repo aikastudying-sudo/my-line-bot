@@ -470,7 +470,10 @@ def handle_all_messages(event: MessageEvent):
                 return
 
             # それ以外のメッセージは Gemini に聞く
-            model = genai.GenerativeModel("gemini-1.5-flash-latest")
+            # 332行目あたりにこれを追加
+            genai.configure(api_key=GEMINI_API_KEY, transport='rest') 
+            model = genai.GenerativeModel("gemini-pro")
+            
             response = model.generate_content(user_text)
             ai_response = response.text
 
