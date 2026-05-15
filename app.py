@@ -282,7 +282,8 @@ def send_nutritionist_select(reply_token: str, api: MessagingApi):
 def get_normal_recommendation(mood: str, conbini: str) -> str:
     """通常モード：気分に合わせた商品推奨"""
     try:
-        model = genai.GenerativeModel("gemini-1.5-flash")
+        genai.configure(api_key=GEMINI_API_KEY, transport='rest')
+        model = genai.GenerativeModel("gemini-1.5-flash-latest")
         prompt = f"""
 あなたは管理栄養士です。
 今日の気分：{mood}
@@ -305,8 +306,8 @@ def get_normal_recommendation(mood: str, conbini: str) -> str:
 def get_diet_recommendation(mood: str, nutritionist_type: str) -> str:
     """ダイエットモード：様々な性格の栄養士が提案"""
     try:
-        model = genai.GenerativeModel("gemini-1.5-flash")
-
+        genai.configure(api_key=GEMINI_API_KEY, transport='rest')
+        model = genai.GenerativeModel("gemini-1.5-flash-latest")
         personality_map = {
             "優しい": "とても優しく寄り添うように、温かい言葉で励ましながら",
             "毒舌": "毒舌キャラとして、辛口コメントを交えながらも的確に（でも愛のある毒舌で）",
@@ -471,8 +472,8 @@ def handle_all_messages(event: MessageEvent):
 
             # それ以外のメッセージは Gemini に聞く
             # 332行目あたりにこれを追加
-            genai.configure(api_key=GEMINI_API_KEY, transport='rest') 
-            model = genai.GenerativeModel("gemini-pro")
+            genai.configure(api_key=GEMINI_API_KEY, transport='rest')
+            model = genai.GenerativeModel("gemini-1.5-flash-latest")
             
             response = model.generate_content(user_text)
             ai_response = response.text
