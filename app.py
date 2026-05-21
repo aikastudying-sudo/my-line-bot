@@ -23,6 +23,7 @@ from linebot.v3.messaging import (
     QuickReply,
     QuickReplyItem,
     MessageAction,
+    PostbackAction,
 )
 from linebot.v3.webhooks import (
     MessageEvent,
@@ -109,9 +110,6 @@ MOODS = ["元気", "疲れ気味", "ストレス", "眠い", "胃が重い", "�
 CONBINIS = ["セブンイレブン", "ファミリーマート", "ローソン"]
 NUTRITIONIST_TYPES = ["優しい", "毒舌", "ストイック", "励ます系"]
 
-# システムが正しく判定するための「前置詞キーワード」
-SYSTEM_KEYWORDS = ["スタート", "気分:", "コンビニ:", "栄養士:", "通常モードを選択", "ダイエットモードを選択"]
-
 # ── Flex / QuickReply ヘルパー ────────────────────────────
 
 def make_bubble(title: str, body_text: str, color: str = "#00B900") -> dict:
@@ -156,12 +154,18 @@ def quick_reply_message(text: str, items: list[dict]) -> TextMessage:
     return TextMessage(text=text, quickReply={"items": items})
 
 
-# 下部に「通常モード」と「ダイエットモード」の2択を出す関数
+# 【変更】下部に「最初からやり直す（モード選択を出す）」ボタン1つだけを表示
 def restart_quick_reply() -> QuickReply:
     return QuickReply(
         items=[
-            QuickReplyItem(action=MessageAction(label="🌿 通常モード", text="通常モードを選択")),
-            QuickReplyItem(action=MessageAction(label="🔥 ダイエットモード", text="ダイエットモードを選択")),
+            # タップすると、最初のモード選択メニューを呼び出すボタン
+            QuickReplyItem(
+                action=PostbackAction(
+                    label="🔄 最初からやり直す",
+                    data="action=show_menu",
+                    displayText="最初からやり直す"
+                )
+            )
         ]
     )
 
@@ -219,7 +223,6 @@ def send_mode_select(reply_token: str, api: MessagingApi):
 
 
 def send_mood_select(reply_token: str, api: MessagingApi):
-    # ラベルと送信テキストを正しく一致させて生成
     items = [make_quick_reply_text(m, f"気分:{m}") for m in MOODS]
     api.reply_message(
         ReplyMessageRequest(reply_token=reply_token, messages=[quick_reply_message("今日の気分は？", items)])
@@ -276,7 +279,7 @@ def get_diet_recommendation(mood: str, nutritionist_type: str) -> str:
         personality_map = {
             "優しい": "とても優しく寄り添うように、温かい言葉で励ましながら",
             "毒舌": "毒舌キャラとして、辛口コメントを交えながらも的確に（でも愛のある毒舌で）",
-            "ストイック": "ストイックに結果にこだわり、感情抜きで科学的根拠に基づいて",
+            "ストイック": "ストイックに結果にこだわり、感情抜きで科学적根拠に基づいて",
             "励ます系": "ポジティブで熱血に、全力で背中を押しながら",
         }
         personality = personality_map.get(nutritionist_type, "丁寧に")
@@ -291,7 +294,7 @@ def get_diet_recommendation(mood: str, nutritionist_type: str) -> str:
 ・各コンビニの商品名とその理由
 ・{nutritionist_type}らしいキャラクターのコメントも一言添えて
 ・LINEで読みやすい形式で
-・全体300文字以内
+ *全体300文字以内*
 """
         result = call_gemini(prompt)
         logger.info(f"Diet recommendation: {mood} / {nutritionist_type}")
@@ -305,20 +308,6 @@ def get_diet_recommendation(mood: str, nutritionist_type: str) -> str:
 
 def handle_text(user_id: str, text: str, reply_token: str, api: MessagingApi):
     session = get_user_session(user_id)
-
-    # クイックリプライボタン（通常モードを選択）を押した時
-    if text == "通常モードを選択":
-        session["mode"] = "normal"
-        set_user_session(user_id, session)
-        send_mood_select(reply_token, api)
-        return
-
-    # クイックリプライボタン（ダイエットモードを選択）を押した時
-    if text == "ダイエットモードを選択":
-        session["mode"] = "diet"
-        set_user_session(user_id, session)
-        send_mood_select(reply_token, api)
-        return
 
     if text.startswith("気分:"):
         mood = text.replace("気分:", "")
@@ -340,7 +329,7 @@ def handle_text(user_id: str, text: str, reply_token: str, api: MessagingApi):
                 reply_token=reply_token,
                 messages=[
                     FlexMessage(alt_text="健康商品のおすすめ", contents=FlexContainer.from_dict(bubble)),
-                    TextMessage(text="もう一度試すには下のボタンからモードを選んでね！", quickReply=restart_quick_reply()),
+                    TextMessage(text="もう一度試すには下のボタンをタップしてね！", quickReply=restart_quick_reply()),
                 ],
             )
         )
@@ -357,19 +346,27 @@ def handle_text(user_id: str, text: str, reply_token: str, api: MessagingApi):
                 reply_token=reply_token,
                 messages=[
                     FlexMessage(alt_text="ダイエット商品のおすすめ", contents=FlexContainer.from_dict(bubble)),
-                    TextMessage(text="もう一度試すには下のボタンからモードを選んでね！", quickReply=restart_quick_reply()),
+                    TextMessage(text="もう一度試すには下のボタンをタップしてね！", quickReply=restart_quick_reply()),
                 ],
             )
         )
         delete_user_session(user_id)
         return
 
+    # どれにも該当しない場合は最初の画面を出す
     send_mode_select(reply_token, api)
 
 
 def handle_postback(user_id: str, data: str, reply_token: str, api: MessagingApi):
     params = dict(item.split("=") for item in data.split("&"))
     session = get_user_session(user_id)
+    
+    # 【追加】「最初からやり直す」が押されたら、モード選択メニューを再表示する
+    if params.get("action") == "show_menu":
+        delete_user_session(user_id)
+        send_mode_select(reply_token, api)
+        return
+
     if "mode" in params:
         session["mode"] = params["mode"]
         set_user_session(user_id, session)
@@ -403,18 +400,20 @@ def handle_all_messages(event: MessageEvent):
         with ApiClient(configuration) as api_client:
             api = MessagingApi(api_client)
 
-            # キーワードリストのどれかで始まっているか綺麗に判定
-            is_system_command = any(user_text.startswith(kw) for kw in SYSTEM_KEYWORDS)
+            # 正規のキーワード（スタート、気分：、コンビニ：、栄養士：）だけを通す
+            is_valid_command = (
+                user_text == "スタート" or
+                user_text.startswith("気分:") or
+                user_text.startswith("コンビニ:") or
+                user_text.startswith("栄養士:")
+            )
 
-            if is_system_command:
+            if is_valid_command:
                 handle_text(user_id, user_text, event.reply_token, api)
                 return
 
-            # それ以外の自由入力はGeminiを呼ばずに、誘導メッセージと通常/ダイエットの2択を出す
-            guide_text = (
-                "メッセージありがとう！\n"
-                "下のボタンからモードを選んで、もう一度試してみてね。👇"
-            )
+            # それ以外のテキスト入力には、モード選択を呼び出せるリプライボタンを出す
+            guide_text = "メッセージありがとう！下のボタンをタップすると最初のメニューに戻るよ👇"
             api.reply_message(
                 ReplyMessageRequest(
                     reply_token=event.reply_token,
