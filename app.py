@@ -108,7 +108,12 @@ def delete_user_session(user_id: str):
 MOODS = ["元気", "疲れ気味", "ストレス", "眠い", "胃が重い", "風邪気味"]
 CONBINIS = ["セブンイレブン", "ファミリーマート", "ローソン"]
 NUTRITIONIST_TYPES = ["優しい", "毒舌", "ストイック", "励ます系"]
-SPECIAL_KEYWORDS = ["スタート", "気分:", "コンビニ:", "栄養士:"]
+
+# 【変更】クイックリプライのテキストを弾かないようにキーワードを追加
+SPECIAL_KEYWORDS = [
+    "スタート", "気分:", "コンビニ:", "栄養士:", 
+    "通常モードを選択", "ダイエットモードを選択"
+]
 
 # ── Flex / QuickReply ヘルパー ────────────────────────────
 
@@ -154,11 +159,12 @@ def quick_reply_message(text: str, items: list[dict]) -> TextMessage:
     return TextMessage(text=text, quickReply={"items": items})
 
 
+# 【変更】下部に「通常モード」と「ダイエットモード」を出すように変更
 def restart_quick_reply() -> QuickReply:
     return QuickReply(
         items=[
-            QuickReplyItem(action=MessageAction(label="最初から", text="スタート")),
-            QuickReplyItem(action=MessageAction(label="ダイエット", text="ダイエットモード")),
+            QuickReplyItem(action=MessageAction(label="🌿 通常モード", text="通常モードを選択")),
+            QuickReplyItem(action=MessageAction(label="🔥 ダイエットモード", text="ダイエットモードを選択")),
         ]
     )
 
@@ -302,6 +308,20 @@ def get_diet_recommendation(mood: str, nutritionist_type: str) -> str:
 def handle_text(user_id: str, text: str, reply_token: str, api: MessagingApi):
     session = get_user_session(user_id)
 
+    # クイックリプライボタン（通常モードを選択）を押した時の合流処理
+    if text == "通常モードを選択":
+        session["mode"] = "normal"
+        set_user_session(user_id, session)
+        send_mood_select(reply_token, api)
+        return
+
+    # クイックリプライボタン（ダイエットモードを選択）を押した時の合流処理
+    if text == "ダイエットモードを選択":
+        session["mode"] = "diet"
+        set_user_session(user_id, session)
+        send_mood_select(reply_token, api)
+        return
+
     if text.startswith("気分:"):
         mood = text.replace("気分:", "")
         session["mood"] = mood
@@ -322,7 +342,7 @@ def handle_text(user_id: str, text: str, reply_token: str, api: MessagingApi):
                 reply_token=reply_token,
                 messages=[
                     FlexMessage(alt_text="健康商品のおすすめ", contents=FlexContainer.from_dict(bubble)),
-                    TextMessage(text="もう一度試すには「スタート」と送ってください！"),
+                    TextMessage(text="もう一度試すには下のボタンからモードを選んでね！", quickReply=restart_quick_reply()),
                 ],
             )
         )
@@ -339,7 +359,7 @@ def handle_text(user_id: str, text: str, reply_token: str, api: MessagingApi):
                 reply_token=reply_token,
                 messages=[
                     FlexMessage(alt_text="ダイエット商品のおすすめ", contents=FlexContainer.from_dict(bubble)),
-                    TextMessage(text="もう一度試すには「スタート」と送ってください！"),
+                    TextMessage(text="もう一度試すには下のボタンからモードを選んでね！", quickReply=restart_quick_reply()),
                 ],
             )
         )
@@ -385,16 +405,22 @@ def handle_all_messages(event: MessageEvent):
         with ApiClient(configuration) as api_client:
             api = MessagingApi(api_client)
 
+            # 【変更】キーワードに合致すれば、メニュー処理へ
             if any(user_text.startswith(kw) for kw in SPECIAL_KEYWORDS):
                 handle_text(user_id, user_text, event.reply_token, api)
                 return
 
-            # 自由入力はGeminiが回答
-            ai_response = call_gemini(user_text)
+            # 【変更】自由入力はすべてGeminiを呼ばずに、誘導メッセージとモード選択ボタンを返す
+            guide_text = (
+                "メッセージありがとう！\n"
+                "下のボタンからモードを選んで、もう一度試してみてね。👇"
+            )
             api.reply_message(
                 ReplyMessageRequest(
                     reply_token=event.reply_token,
-                    messages=[TextMessage(text=ai_response, quickReply=restart_quick_reply())],
+                    messages=[
+                        TextMessage(text=guide_text, quickReply=restart_quick_reply())
+                    ],
                 )
             )
     except Exception as e:
