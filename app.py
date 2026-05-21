@@ -109,11 +109,8 @@ MOODS = ["元気", "疲れ気味", "ストレス", "眠い", "胃が重い", "�
 CONBINIS = ["セブンイレブン", "ファミリーマート", "ローソン"]
 NUTRITIONIST_TYPES = ["優しい", "毒舌", "ストイック", "励ます系"]
 
-# 【変更】クイックリプライのテキストを弾かないようにキーワードを追加
-SPECIAL_KEYWORDS = [
-    "スタート", "気分:", "コンビニ:", "栄養士:", 
-    "通常モードを選択", "ダイエットモードを選択"
-]
+# システムが正しく判定するための「前置詞キーワード」
+SYSTEM_KEYWORDS = ["スタート", "気分:", "コンビニ:", "栄養士:", "通常モードを選択", "ダイエットモードを選択"]
 
 # ── Flex / QuickReply ヘルパー ────────────────────────────
 
@@ -159,7 +156,7 @@ def quick_reply_message(text: str, items: list[dict]) -> TextMessage:
     return TextMessage(text=text, quickReply={"items": items})
 
 
-# 【変更】下部に「通常モード」と「ダイエットモード」を出すように変更
+# 下部に「通常モード」と「ダイエットモード」の2択を出す関数
 def restart_quick_reply() -> QuickReply:
     return QuickReply(
         items=[
@@ -222,6 +219,7 @@ def send_mode_select(reply_token: str, api: MessagingApi):
 
 
 def send_mood_select(reply_token: str, api: MessagingApi):
+    # ラベルと送信テキストを正しく一致させて生成
     items = [make_quick_reply_text(m, f"気分:{m}") for m in MOODS]
     api.reply_message(
         ReplyMessageRequest(reply_token=reply_token, messages=[quick_reply_message("今日の気分は？", items)])
@@ -308,14 +306,14 @@ def get_diet_recommendation(mood: str, nutritionist_type: str) -> str:
 def handle_text(user_id: str, text: str, reply_token: str, api: MessagingApi):
     session = get_user_session(user_id)
 
-    # クイックリプライボタン（通常モードを選択）を押した時の合流処理
+    # クイックリプライボタン（通常モードを選択）を押した時
     if text == "通常モードを選択":
         session["mode"] = "normal"
         set_user_session(user_id, session)
         send_mood_select(reply_token, api)
         return
 
-    # クイックリプライボタン（ダイエットモードを選択）を押した時の合流処理
+    # クイックリプライボタン（ダイエットモードを選択）を押した時
     if text == "ダイエットモードを選択":
         session["mode"] = "diet"
         set_user_session(user_id, session)
@@ -405,12 +403,14 @@ def handle_all_messages(event: MessageEvent):
         with ApiClient(configuration) as api_client:
             api = MessagingApi(api_client)
 
-            # 【変更】キーワードに合致すれば、メニュー処理へ
-            if any(user_text.startswith(kw) for kw in SPECIAL_KEYWORDS):
+            # キーワードリストのどれかで始まっているか綺麗に判定
+            is_system_command = any(user_text.startswith(kw) for kw in SYSTEM_KEYWORDS)
+
+            if is_system_command:
                 handle_text(user_id, user_text, event.reply_token, api)
                 return
 
-            # 【変更】自由入力はすべてGeminiを呼ばずに、誘導メッセージとモード選択ボタンを返す
+            # それ以外の自由入力はGeminiを呼ばずに、誘導メッセージと通常/ダイエットの2択を出す
             guide_text = (
                 "メッセージありがとう！\n"
                 "下のボタンからモードを選んで、もう一度試してみてね。👇"
