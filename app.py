@@ -51,7 +51,7 @@ GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 configuration = Configuration(access_token=LINE_CHANNEL_ACCESS_TOKEN)
 handler = WebhookHandler(LINE_CHANNEL_SECRET)
 
-# 新しいSDKのクライアント初期化
+# 新しいSDK of クライアント初期化
 gemini_client = genai.Client(api_key=GEMINI_API_KEY)
 GEMINI_MODEL = "gemini-2.0-flash-lite"
 
@@ -146,12 +146,9 @@ def make_bubble(title: str, body_text: str, color: str = "#00B900") -> dict:
     }
 
 
-def make_quick_reply_text(label: str, text: str) -> dict:
-    return {"type": "action", "action": {"type": "message", "label": label, "text": text}}
-
-
-def quick_reply_message(text: str, items: list[dict]) -> TextMessage:
-    return TextMessage(text=text, quickReply={"items": items})
+# 【バグの根本原因：LINE SDK v3の正しい仕様オブジェクトを返すように完全修正】
+def make_quick_reply_item(label: str, text: str) -> QuickReplyItem:
+    return QuickReplyItem(action=MessageAction(label=label, text=text))
 
 
 # 下部に「最初からやり直す（モード選択を出す）」ボタン1つだけを表示
@@ -222,23 +219,32 @@ def send_mode_select(reply_token: str, api: MessagingApi):
 
 
 def send_mood_select(reply_token: str, api: MessagingApi):
-    items = [make_quick_reply_text(m, f"気分:{m}") for m in MOODS]
+    items = [make_quick_reply_item(m, f"気分:{m}") for m in MOODS]
     api.reply_message(
-        ReplyMessageRequest(reply_token=reply_token, messages=[quick_reply_message("今日の気分は？", items)])
+        ReplyMessageRequest(
+            reply_token=reply_token, 
+            messages=[TextMessage(text="今日の気分は？", quickReply=QuickReply(items=items))]
+        )
     )
 
 
 def send_conbini_select(reply_token: str, api: MessagingApi):
-    items = [make_quick_reply_text(c, f"コンビニ:{c}") for c in CONBINIS]
+    items = [make_quick_reply_item(c, f"コンビニ:{c}") for c in CONBINIS]
     api.reply_message(
-        ReplyMessageRequest(reply_token=reply_token, messages=[quick_reply_message("どのコンビニにいますか？", items)])
+        ReplyMessageRequest(
+            reply_token=reply_token, 
+            messages=[TextMessage(text="どのコンビニにいますか？", quickReply=QuickReply(items=items))]
+        )
     )
 
 
 def send_nutritionist_select(reply_token: str, api: MessagingApi):
-    items = [make_quick_reply_text(t, f"栄養士:{t}") for t in NUTRITIONIST_TYPES]
+    items = [make_quick_reply_item(t, f"栄養士:{t}") for t in NUTRITIONIST_TYPES]
     api.reply_message(
-        ReplyMessageRequest(reply_token=reply_token, messages=[quick_reply_message("どんな栄養士に相談する？", items)])
+        ReplyMessageRequest(
+            reply_token=reply_token, 
+            messages=[TextMessage(text="どんな栄養士に相談する？", quickReply=QuickReply(items=items))]
+        )
     )
 
 
@@ -308,7 +314,6 @@ def get_diet_recommendation(mood: str, nutritionist_type: str) -> str:
 def handle_text(user_id: str, text: str, reply_token: str, api: MessagingApi):
     session = get_user_session(user_id)
 
-    # 【確実な分岐】テキストを1つずつ厳密に見て、次の画面へ案内する
     if text == "通常モードを選択":
         session["mode"] = "normal"
         set_user_session(user_id, session)
@@ -365,7 +370,6 @@ def handle_text(user_id: str, text: str, reply_token: str, api: MessagingApi):
         delete_user_session(user_id)
         return
 
-    # 「スタート」などの場合は最初の画面を出す
     send_mode_select(reply_token, api)
 
 
@@ -373,7 +377,6 @@ def handle_postback(user_id: str, data: str, reply_token: str, api: MessagingApi
     params = dict(item.split("=") for item in data.split("&"))
     session = get_user_session(user_id)
     
-    # 「最初からやり直す」が押されたら、モード選択メニューを再表示する
     if params.get("action") == "show_menu":
         delete_user_session(user_id)
         send_mode_select(reply_token, api)
@@ -412,8 +415,6 @@ def handle_all_messages(event: MessageEvent):
         with ApiClient(configuration) as api_client:
             api = MessagingApi(api_client)
 
-            # 【ここを最もシンプルに修正】
-            # システムが処理すべき正規の文字・形式のみを完全に指定
             is_valid_command = (
                 user_text in ["スタート", "通常モードを選択", "ダイエットモードを選択", "最初からやり直す"] or
                 user_text.startswith("気分:") or
@@ -421,12 +422,10 @@ def handle_all_messages(event: MessageEvent):
                 user_text.startswith("栄養士:")
             )
 
-            # 正しいコマンドであれば、一切の余計な処理を挟まずにhandle_textへ直行させる
             if is_valid_command:
                 handle_text(user_id, user_text, event.reply_token, api)
                 return
 
-            # それ以外の「本当の自由入力」のときだけ、お断りメッセージとリセットボタンを出す
             guide_text = "メッセージありがとう！下のボタンをタップすると最初のメニューに戻るよ👇"
             api.reply_message(
                 ReplyMessageRequest(
