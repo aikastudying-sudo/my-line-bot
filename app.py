@@ -154,11 +154,10 @@ def quick_reply_message(text: str, items: list[dict]) -> TextMessage:
     return TextMessage(text=text, quickReply={"items": items})
 
 
-# 【変更】下部に「最初からやり直す（モード選択を出す）」ボタン1つだけを表示
+# 下部に「最初からやり直す（モード選択を出す）」ボタン1つだけを表示
 def restart_quick_reply() -> QuickReply:
     return QuickReply(
         items=[
-            # タップすると、最初のモード選択メニューを呼び出すボタン
             QuickReplyItem(
                 action=PostbackAction(
                     label="🔄 最初からやり直す",
@@ -279,7 +278,7 @@ def get_diet_recommendation(mood: str, nutritionist_type: str) -> str:
         personality_map = {
             "優しい": "とても優しく寄り添うように、温かい言葉で励ましながら",
             "毒舌": "毒舌キャラとして、辛口コメントを交えながらも的確に（でも愛のある毒舌で）",
-            "ストイック": "ストイックに結果にこだわり、感情抜きで科学적根拠に基づいて",
+            "ストイック": "ストイックに結果にこだわり、感情抜きで科学的根拠に基づいて",
             "励ます系": "ポジティブで熱血に、全力で背中を押しながら",
         }
         personality = personality_map.get(nutritionist_type, "丁寧に")
@@ -308,6 +307,19 @@ def get_diet_recommendation(mood: str, nutritionist_type: str) -> str:
 
 def handle_text(user_id: str, text: str, reply_token: str, api: MessagingApi):
     session = get_user_session(user_id)
+
+    # 【確実な分岐】テキストを1つずつ厳密に見て、次の画面へ案内する
+    if text == "通常モードを選択":
+        session["mode"] = "normal"
+        set_user_session(user_id, session)
+        send_mood_select(reply_token, api)
+        return
+
+    if text == "ダイエットモードを選択":
+        session["mode"] = "diet"
+        set_user_session(user_id, session)
+        send_mood_select(reply_token, api)
+        return
 
     if text.startswith("気分:"):
         mood = text.replace("気分:", "")
@@ -353,7 +365,7 @@ def handle_text(user_id: str, text: str, reply_token: str, api: MessagingApi):
         delete_user_session(user_id)
         return
 
-    # どれにも該当しない場合は最初の画面を出す
+    # 「スタート」などの場合は最初の画面を出す
     send_mode_select(reply_token, api)
 
 
@@ -361,7 +373,7 @@ def handle_postback(user_id: str, data: str, reply_token: str, api: MessagingApi
     params = dict(item.split("=") for item in data.split("&"))
     session = get_user_session(user_id)
     
-    # 【追加】「最初からやり直す」が押されたら、モード選択メニューを再表示する
+    # 「最初からやり直す」が押されたら、モード選択メニューを再表示する
     if params.get("action") == "show_menu":
         delete_user_session(user_id)
         send_mode_select(reply_token, api)
@@ -400,19 +412,21 @@ def handle_all_messages(event: MessageEvent):
         with ApiClient(configuration) as api_client:
             api = MessagingApi(api_client)
 
-            # 正規のキーワード（スタート、気分：、コンビニ：、栄養士：）だけを通す
+            # 【ここを最もシンプルに修正】
+            # システムが処理すべき正規の文字・形式のみを完全に指定
             is_valid_command = (
-                user_text == "スタート" or
+                user_text in ["スタート", "通常モードを選択", "ダイエットモードを選択", "最初からやり直す"] or
                 user_text.startswith("気分:") or
                 user_text.startswith("コンビニ:") or
                 user_text.startswith("栄養士:")
             )
 
+            # 正しいコマンドであれば、一切の余計な処理を挟まずにhandle_textへ直行させる
             if is_valid_command:
                 handle_text(user_id, user_text, event.reply_token, api)
                 return
 
-            # それ以外のテキスト入力には、モード選択を呼び出せるリプライボタンを出す
+            # それ以外の「本当の自由入力」のときだけ、お断りメッセージとリセットボタンを出す
             guide_text = "メッセージありがとう！下のボタンをタップすると最初のメニューに戻るよ👇"
             api.reply_message(
                 ReplyMessageRequest(
